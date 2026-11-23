@@ -6,13 +6,16 @@ use App\Models\User;
 use App\Models\UserProfile;
 use App\Services\GoogleIdentityVerifier;
 use Illuminate\Auth\Events\PasswordReset;
+use Illuminate\Auth\Events\Verified;
 use Illuminate\Http\Request;
+use Illuminate\Http\RedirectResponse;
 use Illuminate\Support\Carbon;
 use Illuminate\Support\Facades\Auth;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Hash;
 use Illuminate\Support\Facades\RateLimiter;
 use Illuminate\Support\Str;
+use Illuminate\Validation\Rule;
 
 class AuthController extends Controller
 {
@@ -238,5 +241,67 @@ class AuthController extends Controller
         $request->user()->currentAccessToken()->delete();
 
         return response()->json(['message' => 'Logged out successfully']);
+    }
+
+    public function updateEmail(Request $request)
+    {
+        $user = $request->user();
+        $validated = $request->validate([
+            'email' => [
+                'required',
+                'string',
+                'email',
+                'max:255',
+                Rule::unique('users', 'email')->ignore($user->user_id, 'user_id'),
+            ],
+        ]);
+
+        $user->forceFill([
+            'email' => $validated['email'],
+            'email_verified_at' => null,
+        ])->save();
+
+        return response()->json(['user' => $user->fresh()]);
+    }
+
+    public function sendVerificationEmail(Request $request)
+    {
+        $user = $request->user();
+
+        if ($user->hasVerifiedEmail()) {
+            return response()->json(['message' => 'Email already verified.']);
+        }
+
+        $user->sendEmailVerificationNotification();
+
+        return response()->json(['message' => 'Verification link sent.'], 202);
+    }
+
+    public function verifyEmail(Request $request, int $id, string $hash): RedirectResponse
+    {
+        $user = User::find($id);
+        if (! $request->hasValidSignature()
+            || ! $user
+            || ! hash_equals(sha1($user->getEmailForVerification()), $hash)) {
+            return $this->verificationRedirect('invalid');
+        }
+
+        if (! $user->hasVerifiedEmail() && $user->markEmailAsVerified()) {
+            event(new Verified($user));
+        }
+
+        return $this->verificationRedirect('success', $user->user_id);
+    }
+
+    private function verificationRedirect(string $status, ?int $userId = null): RedirectResponse
+    {
+        $query = ['status' => $status];
+        if ($userId !== null) {
+            $query['user_id'] = $userId;
+        }
+
+        $url = rtrim(config('services.frontend_url'), '/').'/email-verified?'.http_build_query($query);
+
+        return redirect()->away($url);
     }
 }

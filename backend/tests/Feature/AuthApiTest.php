@@ -5,6 +5,7 @@ namespace Tests\Feature;
 use App\Models\User;
 use App\Notifications\PasswordResetCodeNotification;
 use App\Services\GoogleIdentityVerifier;
+use Illuminate\Auth\Notifications\VerifyEmail;
 use Illuminate\Foundation\Testing\RefreshDatabase;
 use Illuminate\Support\Facades\Hash;
 use Illuminate\Support\Facades\Notification;
@@ -256,6 +257,72 @@ class AuthApiTest extends TestCase
             ->assertJsonPath('message', 'Logged out successfully');
 
         $this->assertDatabaseCount('personal_access_tokens', 0);
+    }
+
+    public function test_authenticated_user_can_change_email_and_must_verify_the_new_address(): void
+    {
+        $user = User::factory()->create([
+            'email' => 'old@example.com',
+            'email_verified_at' => now(),
+        ]);
+
+        $this->actingAs($user)
+            ->putJson('/api/user/email', ['email' => 'new@example.com'])
+            ->assertOk()
+            ->assertJsonPath('user.email', 'new@example.com')
+            ->assertJsonPath('user.email_verified_at', null);
+
+        $this->assertDatabaseHas('users', [
+            'user_id' => $user->user_id,
+            'email' => 'new@example.com',
+            'email_verified_at' => null,
+        ]);
+    }
+
+    public function test_email_cannot_be_changed_to_another_users_address(): void
+    {
+        User::factory()->create(['email' => 'taken@example.com']);
+        $user = User::factory()->create();
+
+        $this->actingAs($user)
+            ->putJson('/api/user/email', ['email' => 'taken@example.com'])
+            ->assertUnprocessable()
+            ->assertJsonValidationErrors('email');
+    }
+
+    public function test_authenticated_user_can_request_and_complete_email_verification(): void
+    {
+        Notification::fake();
+        $user = User::factory()->create(['email_verified_at' => null]);
+        config(['services.frontend_url' => 'https://aivo.example']);
+
+        $this->actingAs($user)
+            ->postJson('/api/email/verification-notification')
+            ->assertAccepted()
+            ->assertJsonPath('message', 'Verification link sent.');
+
+        Notification::assertSentTo($user, VerifyEmail::class);
+        $verificationUrl = Notification::sent($user, VerifyEmail::class)->first()->toMail($user)->actionUrl;
+
+        $this->get($verificationUrl)
+            ->assertRedirect('https://aivo.example/email-verified?status=success&user_id='.$user->user_id);
+
+        $this->assertNotNull($user->fresh()->email_verified_at);
+    }
+
+    public function test_email_verification_rejects_an_unsigned_link(): void
+    {
+        Notification::fake();
+        $user = User::factory()->create(['email_verified_at' => null]);
+        config(['services.frontend_url' => 'https://aivo.example']);
+
+        $this->actingAs($user)->postJson('/api/email/verification-notification');
+        $verificationUrl = Notification::sent($user, VerifyEmail::class)->first()->toMail($user)->actionUrl;
+
+        $this->get(strtok($verificationUrl, '?'))
+            ->assertRedirect('https://aivo.example/email-verified?status=invalid');
+
+        $this->assertNull($user->fresh()->email_verified_at);
     }
 
     private function mockGoogleIdentity(array $identity): void

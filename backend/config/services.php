@@ -44,4 +44,6 @@ return [
         'key' => env('AI_GATEWAY_API_KEY'),
     ],
 
+    'frontend_url' => env('FRONTEND_URL', 'http://localhost:5173'),
+
 ];
