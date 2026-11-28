@@ -81,6 +81,7 @@ Create a safe, practical fitness plan using only the supplied exercise catalog. 
 {"name":"short plan name","description":"short description","level":"Beginner|Intermediate|Advanced","minutes":45,"weeks":4,"exercises":[{"exercise_id":1,"day":"Mon","sets":3,"reps":"10","duration":30,"rest_seconds":60,"notes":""}]}
 Use only catalog exercise_id values and only the days listed in schedule_days. Use activity_level_for_plan to personalize the workload. On every selected day, include between exercise_count_per_day.min and exercise_count_per_day.max different exercises, preferably exercise_count_per_day.target when appropriate. The target is a preference, not a strict requirement. Do not use a fixed count of 3 for every profile. Do not schedule workouts on unselected days. Make each selected day a balanced session appropriate to the goal and any provided profile. Use conservative programming, especially for beginners; do not prescribe extreme exercise or unsafe loads. Keep exercise details concise.
 Use each catalog exercise's weightORduration value to determine its target: for "duration" exercises, provide duration as an integer number of seconds between 5 and 3600; for "weight" exercises, omit duration and do not prescribe a weight. Continue to provide reps for every exercise.
+Before returning JSON, silently check that the plan fits the supplied goal, profile, health conditions, activity level, and selected days, and that every exercise is safe, relevant, and within the catalog constraints. Revise any mismatch. Do not include this review in the JSON.
 PROMPT;
 
         try {
@@ -373,6 +374,20 @@ PROMPT;
             [['role' => 'system', 'content' => $validated['system_prompt']]],
             $validated['messages'] ?? [],
         );
+        $healthConditions = [];
+        if ($category === 'workout') {
+            $healthConditions = DB::table('health_conditions')
+                ->where('user_id', $userId)
+                ->whereNotNull('condition_name')
+                ->orderBy('condition_id')
+                ->pluck('condition_name')
+                ->all();
+            if ($healthConditions !== []) {
+                $messages[0]['content'] .= "\n\nSaved health conditions from the user's profile (authoritative): "
+                    .json_encode(['health_conditions' => $healthConditions], JSON_UNESCAPED_UNICODE | JSON_THROW_ON_ERROR)
+                    ."\nProvide a complete, conservative workout plan adapted to these conditions when requested. Do not withhold the plan or only ask a clarifying question; choose lower-risk alternatives when uncertain, and do not claim medical clearance.";
+            }
+        }
         if ($category === 'nutrition') {
             $goal = DB::table('nutrition_goal')
                 ->where('user_id', $userId)
@@ -446,6 +461,20 @@ PROMPT;
             return response()->json(['message' => 'The AI chat service returned an invalid response.'], 502);
         }
 
+        if ($category === 'workout') {
+            $conflictingMovements = $this->conflictingWorkoutMovements($answer, $healthConditions);
+            if ($conflictingMovements !== []) {
+                $answer = $this->reviseWorkoutAnswer($url, $key, $messages, $conflictingMovements);
+            }
+            if ($answer === null || $this->conflictingWorkoutMovements($answer, $healthConditions) !== []) {
+                Log::warning('AI workout response could not be revised to fit saved health conditions.', [
+                    'user_id' => $userId,
+                    'conflicting_movements' => $conflictingMovements,
+                ]);
+                $answer = $this->conservativeWorkoutFallback($messages);
+            }
+        }
+
         $title = $conversation
             ? $conversation->title
             : ($this->generateConversationTitle($url, $key, $validated['message']) ?: mb_substr($validated['message'], 0, 255));
@@ -495,6 +524,113 @@ PROMPT;
             'conversation_id' => $conversationId,
             'title' => $title,
         ]);
+    }
+
+    private function conflictingWorkoutMovements(string $answer, array $healthConditions): array
+    {
+        $conditionText = mb_strtolower(implode(' ', $healthConditions));
+        $conditionRules = [
+            '/\b(?:knee|joint|arthritis)\b/' => '/\b(?:squats?|lunges?|leg\s*(?:press(?:es)?|extensions?|curls?)|step[\s-]?ups?|mountain climbers?|wall sits?|calf raises?)\b/',
+            '/\b(?:back|spine)\b/' => '/\b(?:deadlifts?|bent[\s-]?over rows?|crunches?|sit[\s-]?ups?|russian twists?|back extensions?|good mornings?)\b/',
+            '/\basthma\b/' => '/\b(?:hiit|sprints?|burpees?|tabata|all[-\s]?out intervals?)\b/',
+        ];
+        $prescriptionLines = preg_split('/\R/', mb_strtolower($answer));
+        foreach ($prescriptionLines as $index => $line) {
+            foreach ($conditionRules as $conditionPattern => $exercisePattern) {
+                if (! preg_match($conditionPattern, $conditionText) || ! preg_match($exercisePattern, $line)) {
+                    continue;
+                }
+
+                $prescription = '';
+                for ($next = $index; $next < min(count($prescriptionLines), $index + 5); $next++) {
+                    if ($next > $index && trim($prescriptionLines[$next]) === '') {
+                        break;
+                    }
+                    $prescription .= ' '.$prescriptionLines[$next];
+                }
+                if (preg_match('/\b(?:sets?|reps?|rounds?|minutes?|mins?|seconds?|secs?)\b/', $prescription)
+                    && preg_match($exercisePattern, $line, $matches)) {
+                    $conflictingMovements[] = $matches[0];
+                }
+            }
+        }
+
+        return array_values(array_unique($conflictingMovements ?? []));
+    }
+
+    private function reviseWorkoutAnswer(string $url, string $key, array $messages, array $conflictingMovements): ?string
+    {
+        $revisionMessages = $messages;
+        $revisionMessages[0]['content'] .= "\nThe previous draft prescribed these movements despite the saved health conditions: "
+            .implode(', ', $conflictingMovements)
+            .". Do not prescribe those movements or similar aggravating variations. Provide a complete, conservative workout plan now; do not ask questions or refuse. Prefer supported seated upper-body exercises and gentle mobility, such as a seated chest press, chest-supported row, seated curls, triceps pushdowns, or band pull-aparts, only when suitable for the listed conditions. Avoid impact, loaded knee bending, loaded back bending or twisting, and high-intensity intervals. Do not prescribe cardio unless it is low-impact and likely comfortable. Include gradual warm-ups, moderate effort, rests, and a brief instruction to stop if pain or breathing symptoms worsen. Do not mention the excluded movements, and do not claim medical clearance.";
+        $revisionMessages[] = ['role' => 'user', 'content' => 'Use these safety constraints and provide the complete workout plan now.'];
+
+        try {
+            $response = Http::acceptJson()
+                ->withToken($key)
+                ->timeout(60)
+                ->post($url, ['messages' => $revisionMessages]);
+        } catch (ConnectionException $exception) {
+            Log::warning('AI workout response revision connection failed.', ['exception' => $exception]);
+
+            return null;
+        }
+
+        $revisedAnswer = $response->json('message');
+        if (! $response->successful() || ! is_string($revisedAnswer) || trim($revisedAnswer) === '') {
+            Log::warning('AI workout response revision failed.', ['status' => $response->status()]);
+
+            return null;
+        }
+
+        return trim($revisedAnswer);
+    }
+
+    private function conservativeWorkoutFallback(array $messages): string
+    {
+        $dayNames = [
+            '/\bmon(?:day)?\b/i' => 'Monday',
+            '/\btue(?:sday)?\b/i' => 'Tuesday',
+            '/\bwed(?:nesday)?\b/i' => 'Wednesday',
+            '/\bthu(?:rsday)?\b/i' => 'Thursday',
+            '/\bfri(?:day)?\b/i' => 'Friday',
+            '/\bsat(?:urday)?\b/i' => 'Saturday',
+            '/\bsun(?:day)?\b/i' => 'Sunday',
+        ];
+        $requestedDays = [];
+        $userText = implode(' ', array_map(
+            fn ($message) => ($message['role'] ?? null) === 'user' ? $message['content'] : '',
+            $messages,
+        ));
+        foreach ($dayNames as $pattern => $dayName) {
+            if (preg_match($pattern, $userText)) {
+                $requestedDays[] = $dayName;
+            }
+        }
+        if ($requestedDays === []) {
+            $requestedDays = preg_match('/\b(?:4|four)[ -]?days?\b/i', $userText)
+                ? ['Monday', 'Tuesday', 'Thursday', 'Saturday']
+                : ['Monday', 'Wednesday', 'Saturday'];
+        }
+
+        $plan = "Here is a conservative starter plan adapted around the health conditions in your profile. Keep your back supported, use light resistance, and work only in a comfortable range. This upper-body-focused plan avoids guessing which lower-body or cardio movements are comfortable.\n\n";
+        $sessions = [
+            ['Dumbbell Chest Press', 'Lat Pulldowns', 'Bicep Curls'],
+            ['Bench Press', 'Face Pulls', 'Dumbbell Shoulder Flys'],
+            ['Incline Dumbbell Press', 'Lat Pulldowns', 'Dumbbell Bicep Curls'],
+            ['Dumbbell Chest Press', 'Face Pulls', 'Dumbbell Shoulder Flys'],
+        ];
+        foreach ($requestedDays as $index => $day) {
+            $plan .= "### {$day}\n";
+            foreach ($sessions[$index % count($sessions)] as $exerciseIndex => $exercise) {
+                $plan .= ($exerciseIndex + 1).". {$exercise} - 2 sets of 8-10 reps\n";
+            }
+            $plan .= "\n";
+        }
+
+        return $plan
+            ."Start with a gradual warm-up and rest 60-90 seconds between sets. Keep effort moderate, avoid holding your breath, and stop if pain or breathing symptoms worsen. Follow your clinician's asthma guidance; this plan is not medical clearance.";
     }
 
     private function generateConversationTitle(string $url, string $key, string $message): ?string

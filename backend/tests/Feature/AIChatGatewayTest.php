@@ -67,6 +67,131 @@ class AIChatGatewayTest extends TestCase
         );
     }
 
+    public function test_workout_chat_revises_exercises_that_conflict_with_saved_health_conditions(): void
+    {
+        config([
+            'services.ai_gateway.url' => 'https://gateway.example/api/ai/chat',
+            'services.ai_gateway.key' => 'test-key',
+        ]);
+        $conflictingAnswer = "### Monday\n**Bodyweight Squats**\n- Sets: 3\n- Reps: 10";
+        $revisedAnswer = "### Monday\n**Seated Chest Press** - 3 sets of 10\n**Band Pull-Aparts** - 3 sets of 12\n\n### Tuesday\n**Seated Dumbbell Curl** - 3 sets of 10\n**Seated Shoulder Press** - 3 sets of 10\n\n### Friday\n**Triceps Pushdown** - 3 sets of 10\n**Band Pull-Aparts** - 3 sets of 12\n\n### Saturday\n**Seated Chest Press** - 3 sets of 10\n**Seated Dumbbell Curl** - 3 sets of 10\n\nStart with a gradual warm-up, rest between sets, and stop if symptoms worsen.";
+        Http::fake(function (Request $request) use ($conflictingAnswer, $revisedAnswer) {
+            $messages = $request['messages'];
+            if (str_contains($messages[0]['content'], 'Create a concise')) {
+                return Http::response(['message' => 'Workout planning']);
+            }
+            if (str_contains($messages[count($messages) - 1]['content'], 'Use these safety constraints and provide the complete workout plan now.')) {
+                return Http::response(['message' => $revisedAnswer]);
+            }
+
+            return Http::response(['message' => $conflictingAnswer]);
+        });
+        $user = User::factory()->create();
+        DB::table('health_conditions')->insert([
+            'user_id' => $user->user_id,
+            'condition_name' => 'Mild knee discomfort',
+            'created_at' => now(),
+            'updated_at' => now(),
+        ]);
+        $message = 'Create a four-day workout plan based on my profile.';
+
+        $response = $this->actingAs($user)
+            ->postJson('/api/ai/chat', [
+                'system_prompt' => 'You are AIVO.',
+                'message' => $message,
+                'messages' => [['role' => 'user', 'content' => $message]],
+                'category' => 'workout',
+            ])
+            ->assertOk()
+            ->assertJsonPath('message', $revisedAnswer);
+
+        $conversationId = $response->json('conversation_id');
+        $this->assertDatabaseHas('messages', [
+            'conversation_id' => $conversationId,
+            'sender' => 'assistant',
+            'content' => $revisedAnswer,
+        ]);
+        $this->assertDatabaseMissing('messages', [
+            'conversation_id' => $conversationId,
+            'sender' => 'assistant',
+            'content' => $conflictingAnswer,
+        ]);
+        Http::assertSent(fn (Request $request) => str_contains(
+            $request['messages'][0]['content'],
+            '"health_conditions":["Mild knee discomfort"]',
+        ));
+        Http::assertSent(fn (Request $request) => str_contains(
+            $request['messages'][0]['content'],
+            'Prefer supported seated upper-body exercises and gentle mobility,'
+        ) && str_contains(
+            $request['messages'][0]['content'],
+            'squats'
+        ) && $request['messages'][count($request['messages']) - 1]['content'] === 'Use these safety constraints and provide the complete workout plan now.');
+        Http::assertSentCount(3);
+    }
+
+    public function test_workout_chat_returns_a_conservative_plan_if_ai_revision_still_conflicts(): void
+    {
+        config([
+            'services.ai_gateway.url' => 'https://gateway.example/api/ai/chat',
+            'services.ai_gateway.key' => 'test-key',
+        ]);
+        $conflictingAnswer = "### Monday\n**Leg Press**\n- Sets: 3\n- Reps: 10";
+        Http::fake(function (Request $request) use ($conflictingAnswer) {
+            $messages = $request['messages'];
+            if (str_contains($messages[0]['content'], 'Create a concise')) {
+                return Http::response(['message' => 'Workout planning']);
+            }
+
+            return Http::response(['message' => $conflictingAnswer]);
+        });
+        $user = User::factory()->create();
+        foreach (['Mild knee discomfort', 'Occasional lower-back tightness'] as $condition) {
+            DB::table('health_conditions')->insert([
+                'user_id' => $user->user_id,
+                'condition_name' => $condition,
+                'created_at' => now(),
+                'updated_at' => now(),
+            ]);
+        }
+        $message = 'Create a four day plan for Mon Tue Fri Sat based on my profile.';
+
+        $response = $this->actingAs($user)
+            ->postJson('/api/ai/chat', [
+                'system_prompt' => 'You are AIVO.',
+                'message' => $message,
+                'messages' => [['role' => 'user', 'content' => $message]],
+                'category' => 'workout',
+            ])
+            ->assertOk();
+        $answer = $response->json('message');
+        $this->assertStringContainsString('### Monday', $answer);
+        $this->assertStringContainsString('### Tuesday', $answer);
+        $this->assertStringContainsString('### Friday', $answer);
+        $this->assertStringContainsString('### Saturday', $answer);
+        $this->assertStringContainsString("### Monday\n1. Dumbbell Chest Press", $answer);
+        $this->assertStringContainsString("### Tuesday\n1. Bench Press", $answer);
+        $this->assertStringContainsString("### Friday\n1. Incline Dumbbell Press", $answer);
+        $this->assertStringContainsString("### Saturday\n1. Dumbbell Chest Press", $answer);
+        $this->assertStringContainsString('Face Pulls', $answer);
+        $this->assertStringContainsString('Dumbbell Shoulder Flys', $answer);
+        $this->assertStringContainsString('stop if pain or breathing symptoms worsen', $answer);
+        $this->assertStringNotContainsString('Leg Press', $answer);
+
+        $conversationId = $response->json('conversation_id');
+        $this->assertDatabaseHas('messages', [
+            'conversation_id' => $conversationId,
+            'sender' => 'assistant',
+            'content' => $response->json('message'),
+        ]);
+        $this->assertDatabaseMissing('messages', [
+            'conversation_id' => $conversationId,
+            'sender' => 'assistant',
+            'content' => $conflictingAnswer,
+        ]);
+        Http::assertSentCount(3);
+    }
+
     public function test_chat_requires_gateway_configuration(): void
     {
         config(['services.ai_gateway.url' => null, 'services.ai_gateway.key' => null]);
@@ -286,6 +411,7 @@ class AIChatGatewayTest extends TestCase
             ->assertJsonCount(2, 'plan.exercises');
 
         Http::assertSent(fn (Request $request) => $request['messages'][1]['content'] !== ''
+            && str_contains($request['messages'][0]['content'], 'silently check that the plan fits the supplied goal')
             && str_contains($request['messages'][1]['content'], '"goal":"Build muscle"')
             && str_contains($request['messages'][1]['content'], '"profile":[]')
             && str_contains($request['messages'][1]['content'], '"schedule_days":["Mon"]')
@@ -294,6 +420,82 @@ class AIChatGatewayTest extends TestCase
             && ! str_contains($request['messages'][1]['content'], 'Private address')
             && ! str_contains($request['messages'][1]['content'], 'Private preference')
             && ! str_contains($request['messages'][1]['content'], 'Private health condition')
+        );
+    }
+
+    public function test_generated_workout_plan_can_be_saved_without_losing_its_selected_days(): void
+    {
+        config([
+            'services.ai_gateway.url' => 'https://gateway.example/api/ai/chat',
+            'services.ai_gateway.key' => 'test-key',
+        ]);
+        $exerciseIds = [];
+        foreach (['Bodyweight Squat', 'Glute Bridge'] as $name) {
+            $exerciseIds[] = DB::table('exercises')->insertGetId([
+                'name' => $name,
+                'muscle_group' => 'Legs',
+                'created_at' => now(),
+                'updated_at' => now(),
+            ], 'exercise_id');
+        }
+        Http::fake(fn () => Http::response(['message' => json_encode([
+            'name' => 'Two-Day Strength',
+            'description' => 'A focused lower-body routine.',
+            'level' => 'Beginner',
+            'minutes' => 35,
+            'weeks' => 6,
+            'exercises' => [
+                ['exercise_id' => $exerciseIds[0], 'day' => 'Mon', 'sets' => 3, 'reps' => '10'],
+                ['exercise_id' => $exerciseIds[1], 'day' => 'Wed', 'sets' => 2, 'reps' => '12'],
+            ],
+        ])]));
+        $user = User::factory()->create();
+
+        $generatedPlan = $this->actingAs($user)
+            ->postJson('/api/ai/workout-plan', [
+                'goal' => 'Build muscle',
+                'include_profile' => false,
+                'schedule_days' => ['Mon', 'Wed'],
+            ])
+            ->assertOk()
+            ->json('plan');
+
+        $this->postJson('/api/workouts', [
+            'plan_name' => $generatedPlan['name'],
+            'description' => $generatedPlan['description'],
+            'goal' => $generatedPlan['goal'],
+            'level' => $generatedPlan['level'],
+            'minutes_per_session' => (string) $generatedPlan['minutes'],
+            'duration' => $generatedPlan['weeks'].' weeks',
+            'active' => true,
+            'exercises' => array_map(fn ($exercise) => [
+                'day' => $exercise['day'],
+                'exercise_id' => $exercise['exercise_id'],
+                'sets' => (string) $exercise['sets'],
+                'reps' => (string) $exercise['reps'],
+                'duration' => $exercise['duration'] ?: null,
+                'rest_seconds' => $exercise['rest_seconds'] ?: null,
+                'notes' => $exercise['notes'] ?: null,
+                'muscle' => $exercise['muscle'] ?: null,
+            ], $generatedPlan['exercises']),
+        ])
+            ->assertCreated()
+            ->assertJsonPath('workout.plan_name', 'Two-Day Strength')
+            ->assertJsonCount(2, 'workout.exercises')
+            ->assertJsonPath('workout.exercises.0.day', 'Mon')
+            ->assertJsonPath('workout.exercises.1.day', 'Wed');
+
+        $this->assertDatabaseCount('workouts', 1);
+        $this->assertDatabaseCount('workout_exercises', 2);
+        $this->assertSame(
+            ['Mon' => 1, 'Wed' => 1],
+            DB::table('workout_exercises')
+                ->selectRaw('day, COUNT(*) as total')
+                ->groupBy('day')
+                ->orderBy('day')
+                ->pluck('total', 'day')
+                ->map(fn ($total) => (int) $total)
+                ->all()
         );
     }
 

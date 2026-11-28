@@ -113,7 +113,8 @@ class AiNutritionWeekPlanTest extends TestCase
         Http::assertSent(function (Request $request) {
             $prompt = json_decode($request['messages'][1]['content'], true);
 
-            return $prompt['daily_calorie_target'] === 2050
+            return str_contains($request['messages'][0]['content'], "silently check that every day's foods and portions fit")
+                && $prompt['daily_calorie_target'] === 2050
                 && $prompt['daily_macro_targets'] === ['protein' => 110, 'carbohydrates' => 250, 'fat' => 50]
                 && $prompt['description'] === 'Recommend daily kcal/day for Maintain fitness = 2050 kcal'
                 && $prompt['food_catalog'][0]['name'] === 'Rice bowl'
@@ -127,6 +128,77 @@ class AiNutritionWeekPlanTest extends TestCase
                 && ! str_contains($request['messages'][1]['content'], 'Private dietary preference')
                 && ! str_contains($request['messages'][1]['content'], 'Other user private food');
         });
+    }
+
+    public function test_ai_week_plan_retries_allergen_conflicts_before_saving(): void
+    {
+        config([
+            'services.ai_gateway.url' => 'https://gateway.example/api/ai/chat',
+            'services.ai_gateway.key' => 'test-key',
+        ]);
+        $user = User::factory()->create();
+        DB::table('food_allergies')->insert([
+            'user_id' => $user->user_id,
+            'allergy_name' => 'Peanuts',
+            'created_at' => now(),
+            'updated_at' => now(),
+        ]);
+        $allergenFoodId = DB::table('food')->insertGetId([
+            'name' => 'Peanut oats',
+            'ingredients' => 'Oats, peanuts, honey.',
+            'calories' => 500,
+            'protein' => 25,
+            'carbohydrates' => 60,
+            'fat' => 10,
+            'created_at' => now(),
+            'updated_at' => now(),
+        ], 'food_id');
+        $safeFoodId = DB::table('food')->insertGetId([
+            'name' => 'Rice and chicken bowl',
+            'ingredients' => 'Rice, chicken, salt.',
+            'calories' => 500,
+            'protein' => 25,
+            'carbohydrates' => 60,
+            'fat' => 10,
+            'created_at' => now(),
+            'updated_at' => now(),
+        ], 'food_id');
+        $attempt = 0;
+        Http::fake(function (Request $request) use ($allergenFoodId, $safeFoodId, &$attempt) {
+            $attempt++;
+            $prompt = json_decode($request['messages'][1]['content'], true);
+            $foodId = $attempt === 1 ? $allergenFoodId : $safeFoodId;
+            $days = array_map(fn ($date) => [
+                'date' => $date,
+                'meals' => array_map(fn ($type) => [
+                    'meal_type' => $type,
+                    'items' => [['food_id' => $foodId, 'quantity' => 1]],
+                ], ['Breakfast', 'Lunch', 'Dinner', 'Snack']),
+            ], $prompt['week_dates']);
+
+            return Http::response(['message' => json_encode(['days' => $days])]);
+        });
+
+        $this->actingAs($user)
+            ->postJson('/api/nutrition/ai-week-plan', [
+                'daily_calories' => 2050,
+                'daily_protein' => 110,
+                'daily_carbohydrates' => 250,
+                'daily_fat' => 50,
+                'start_date' => '2026-11-23',
+                'goal' => 'Maintain fitness',
+            ])
+            ->assertOk()
+            ->assertJsonCount(28, 'meals')
+            ->assertJsonPath('meals.0.items.0.food_id', $safeFoodId);
+
+        Http::assertSentCount(2);
+        Http::assertSent(fn (Request $request) => isset($request['messages'][2])
+            && str_contains($request['messages'][2]['content'], 'saved allergy'));
+        $this->assertDatabaseCount('meals', 28);
+        $this->assertDatabaseCount('meal_items', 28);
+        $this->assertDatabaseHas('meal_items', ['food_id' => $safeFoodId]);
+        $this->assertDatabaseMissing('meal_items', ['food_id' => $allergenFoodId]);
     }
 
     public function test_ai_week_plan_started_midweek_only_generates_through_sunday(): void
@@ -185,7 +257,7 @@ class AiNutritionWeekPlanTest extends TestCase
         ]);
     }
 
-    public function test_ai_week_plan_keeps_calories_in_range_when_macro_targets_are_too_low(): void
+    public function test_ai_week_plan_does_not_save_when_macro_caps_conflict_with_calorie_range(): void
     {
         config([
             'services.ai_gateway.url' => 'https://gateway.example/api/ai/chat',
@@ -213,7 +285,8 @@ class AiNutritionWeekPlanTest extends TestCase
         }
         Http::fake(fn () => Http::response(['message' => json_encode(['days' => $dates])]));
 
-        $response = $this->actingAs(User::factory()->create())
+        $user = User::factory()->create();
+        $this->actingAs($user)
             ->postJson('/api/nutrition/ai-week-plan', [
                 'daily_calories' => 2000,
                 'daily_protein' => 100,
@@ -222,25 +295,12 @@ class AiNutritionWeekPlanTest extends TestCase
                 'start_date' => '2026-11-09',
                 'goal' => 'Maintain fitness',
             ])
-            ->assertOk()
-            ->assertJsonCount(28, 'meals');
+            ->assertUnprocessable()
+            ->assertJsonPath('message', 'The available foods could not meet both the calorie range and macro limits. Adjust your targets or food catalog and try again; no meals were saved.');
 
-        foreach (array_chunk($response->json('meals'), 4) as $dayMeals) {
-            $dailyCalories = array_sum(array_map(
-                fn ($meal) => array_sum(array_column($meal['items'], 'calories')),
-                $dayMeals
-            ));
-            $dailyCarbs = array_sum(array_map(
-                fn ($meal) => array_sum(array_column($meal['items'], 'carbohydrates')),
-                $dayMeals
-            ));
-            $this->assertGreaterThanOrEqual(1600, $dailyCalories);
-            $this->assertLessThanOrEqual(2400, $dailyCalories);
-            $this->assertGreaterThan(100, $dailyCarbs);
-        }
-
-        Http::assertSentCount(1);
-        $this->assertDatabaseCount('meals', 28);
+        Http::assertSentCount(2);
+        $this->assertDatabaseCount('meals', 0);
+        $this->assertDatabaseCount('meal_items', 0);
     }
 
     public function test_ai_week_plan_adjusts_servings_to_keep_daily_macros_within_targets(): void
@@ -320,9 +380,44 @@ class AiNutritionWeekPlanTest extends TestCase
         ]);
         $user = User::factory()->create();
         $otherUser = User::factory()->create();
-        DB::table('food')->insert([
+        $availableFoodId = DB::table('food')->insertGetId([
             'name' => 'Available food',
             'calories' => 500,
+            'created_at' => now(),
+            'updated_at' => now(),
+        ], 'food_id');
+        $existingMealId = DB::table('meals')->insertGetId([
+            'user_id' => $user->user_id,
+            'meal_type' => 'Breakfast',
+            'meal_date' => '2026-11-09',
+            'notes' => 'Existing breakfast',
+            'created_at' => now(),
+            'updated_at' => now(),
+        ], 'meal_id');
+        DB::table('meal_items')->insert([
+            'meal_id' => $existingMealId,
+            'food_id' => $availableFoodId,
+            'quantity' => 1,
+            'calories' => 500,
+            'created_at' => now(),
+            'updated_at' => now(),
+        ]);
+        DB::table('calorie_intake_records')->insert([
+            'user_id' => $user->user_id,
+            'meal_id' => $existingMealId,
+            'food_id' => $availableFoodId,
+            'calories_intake' => '500',
+            'created_at' => now(),
+            'updated_at' => now(),
+        ]);
+        DB::table('nutrition_goal')->insert([
+            'user_id' => $user->user_id,
+            'daily_calories' => 1800,
+            'daily_protein' => 100,
+            'daily_carbohydrates' => 200,
+            'daily_fat' => 60,
+            'start_date' => '2026-11-09 00:00:00',
+            'end_date' => '2026-11-15 23:59:59',
             'created_at' => now(),
             'updated_at' => now(),
         ]);
@@ -354,8 +449,29 @@ class AiNutritionWeekPlanTest extends TestCase
             ->assertStatus(502)
             ->assertJsonPath('message', 'The AI meal plan included a food that is not available in your catalog. Please try again.');
 
-        $this->assertDatabaseCount('meals', 0);
-        $this->assertDatabaseCount('nutrition_goal', 0);
+        $this->assertDatabaseCount('meals', 1);
+        $this->assertDatabaseHas('meals', [
+            'meal_id' => $existingMealId,
+            'notes' => 'Existing breakfast',
+        ]);
+        $this->assertDatabaseCount('meal_items', 1);
+        $this->assertDatabaseHas('meal_items', [
+            'meal_id' => $existingMealId,
+            'food_id' => $availableFoodId,
+            'calories' => 500,
+        ]);
+        $this->assertDatabaseCount('calorie_intake_records', 1);
+        $this->assertDatabaseHas('calorie_intake_records', [
+            'meal_id' => $existingMealId,
+            'food_id' => $availableFoodId,
+            'calories_intake' => '500',
+        ]);
+        $this->assertDatabaseCount('nutrition_goal', 1);
+        $this->assertDatabaseHas('nutrition_goal', [
+            'user_id' => $user->user_id,
+            'daily_calories' => 1800,
+            'start_date' => '2026-11-09 00:00:00',
+        ]);
     }
 
     public function test_ai_week_plan_adjusts_servings_to_meet_the_daily_calorie_range(): void

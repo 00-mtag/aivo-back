@@ -2,6 +2,7 @@
 
 namespace App\Http\Controllers;
 
+use App\Support\FoodAllergyMatcher;
 use Carbon\CarbonImmutable;
 use Illuminate\Http\Client\ConnectionException;
 use Illuminate\Http\JsonResponse;
@@ -127,7 +128,7 @@ class AISuggestionController extends Controller
         $foods = DB::table('food')
             ->where(function ($query) use ($userId) {
                 $query->whereNull('uploaded_by')
-                    ->orWhereIn('uploaded_by', [(string) $userId, $userId.'_AI']);
+                    ->orWhereIn('uploaded_by', ['', (string) $userId, $userId.'_AI']);
             })
             ->orderBy('name')
             ->get(['food_id', 'name', 'ingredients', 'calories', 'protein', 'carbohydrates', 'fat']);
@@ -257,7 +258,7 @@ PROMPT,
                 ], 422);
             }
             foreach ($allergies as $allergy) {
-                if (stripos($food->ingredients ?? '', $allergy) !== false) {
+                if (FoodAllergyMatcher::matches($food->ingredients ?? '', (string) $allergy)) {
                     return response()->json([
                         'message' => 'The suggested meal may contain one of your saved allergens. Ask AIVO for another suggestion.',
                     ], 422);
@@ -383,7 +384,7 @@ PROMPT,
         $foods = DB::table('food')
             ->where(function ($query) use ($userId) {
                 $query->whereNull('uploaded_by')
-                    ->orWhereIn('uploaded_by', [(string) $userId, $userId.'_AI']);
+                    ->orWhereIn('uploaded_by', ['', (string) $userId, $userId.'_AI']);
             })
             ->orderBy('name')
             ->get(['food_id', 'name', 'ingredients', 'calories', 'protein', 'carbohydrates', 'fat', 'serving_size', 'serving_unit']);
@@ -603,7 +604,7 @@ PROMPT;
                         ], 422);
                     }
                     foreach ($allergies as $allergy) {
-                        if (stripos($food->ingredients ?? '', $allergy) !== false) {
+                        if (FoodAllergyMatcher::matches($food->ingredients ?? '', (string) $allergy)) {
                             return response()->json([
                                 'message' => 'The weekly plan may contain one of your saved allergens. Ask AIVO for another plan.',
                             ], 422);
@@ -842,7 +843,7 @@ PROMPT,
         return DB::table('food')
             ->where(function ($query) use ($userId) {
                 $query->whereNull('uploaded_by')
-                    ->orWhereIn('uploaded_by', [(string) $userId, $userId.'_AI']);
+                    ->orWhereIn('uploaded_by', ['', (string) $userId, $userId.'_AI']);
             })
             ->orderBy('name')
             ->get(['food_id', 'name', 'ingredients', 'calories', 'protein', 'carbohydrates', 'fat', 'serving_size', 'serving_unit']);
@@ -1574,17 +1575,17 @@ PROMPT,
 
     private function workoutGoal(int $userId, string $question, string $suggestion): string
     {
-        $text = mb_strtolower($question.' '.$suggestion);
-        if (str_contains($text, 'muscle') || str_contains($text, 'strength')) {
-            return 'Build muscle';
-        }
-        if (str_contains($text, 'weight loss') || str_contains($text, 'lose weight') || str_contains($text, 'fat loss')) {
+        $questionText = mb_strtolower($question);
+        if (str_contains($questionText, 'weight loss') || str_contains($questionText, 'lose weight') || str_contains($questionText, 'fat loss')) {
             return 'Lose weight';
         }
-        if (str_contains($text, 'endurance') || str_contains($text, 'cardio')) {
+        if (str_contains($questionText, 'muscle') || str_contains($questionText, 'strength')) {
+            return 'Build muscle';
+        }
+        if (str_contains($questionText, 'endurance') || str_contains($questionText, 'cardio')) {
             return 'Improve endurance';
         }
-        if (str_contains($text, 'maintain')) {
+        if (str_contains($questionText, 'maintain')) {
             return 'Maintain fitness';
         }
 
@@ -1593,6 +1594,20 @@ PROMPT,
             if (is_string($profileGoal) && strcasecmp($profileGoal, $goal) === 0) {
                 return $goal;
             }
+        }
+
+        $suggestionText = mb_strtolower($suggestion);
+        if (str_contains($suggestionText, 'muscle') || str_contains($suggestionText, 'strength')) {
+            return 'Build muscle';
+        }
+        if (str_contains($suggestionText, 'weight loss') || str_contains($suggestionText, 'lose weight') || str_contains($suggestionText, 'fat loss')) {
+            return 'Lose weight';
+        }
+        if (str_contains($suggestionText, 'endurance') || str_contains($suggestionText, 'cardio')) {
+            return 'Improve endurance';
+        }
+        if (str_contains($suggestionText, 'maintain')) {
+            return 'Maintain fitness';
         }
 
         return 'Maintain fitness';

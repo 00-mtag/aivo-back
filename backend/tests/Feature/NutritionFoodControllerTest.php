@@ -23,6 +23,12 @@ class NutritionFoodControllerTest extends TestCase
                 'updated_at' => now(),
             ],
             [
+                'uploaded_by' => '',
+                'name' => 'Legacy shared food',
+                'created_at' => now(),
+                'updated_at' => now(),
+            ],
+            [
                 'uploaded_by' => (string) $user->user_id,
                 'name' => 'My custom meal',
                 'created_at' => now(),
@@ -51,8 +57,9 @@ class NutritionFoodControllerTest extends TestCase
         $this->actingAs($user)
             ->getJson('/api/nutrition/foods')
             ->assertOk()
-            ->assertJsonCount(3, 'foods')
+            ->assertJsonCount(4, 'foods')
             ->assertJsonFragment(['name' => 'Shared rice'])
+            ->assertJsonFragment(['name' => 'Legacy shared food'])
             ->assertJsonFragment(['name' => 'My custom meal'])
             ->assertJsonFragment(['name' => 'My AI meal'])
             ->assertJsonMissing(['name' => 'Private custom meal'])

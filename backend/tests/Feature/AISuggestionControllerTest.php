@@ -190,7 +190,7 @@ class AISuggestionControllerTest extends TestCase
         foreach ([1, 8] as $exerciseCount) {
             $suggestionLines = [];
             foreach (['Monday', 'Wednesday', 'Saturday'] as $dayIndex => $day) {
-                $suggestionLines[] = '**'.$day.': Workout**';
+                $suggestionLines[] = '**'.$day.': Strength workout**';
                 foreach (range(1, $exerciseCount) as $exerciseNumber) {
                     $suggestionLines[] = $exerciseNumber.'. Move '.$dayIndex.' '.$exerciseNumber.': 3 sets of 10 reps';
                 }
@@ -198,10 +198,11 @@ class AISuggestionControllerTest extends TestCase
 
             $this->actingAs($user)
                 ->postJson('/api/ai/suggestions/workout/save', [
-                    'question' => 'Create a 3-day workout plan.',
+                    'question' => 'Create a 3-day workout plan for weight loss.',
                     'suggestion' => implode("\n", $suggestionLines),
                 ])
                 ->assertCreated()
+                ->assertJsonPath('workout.goal', 'Lose weight')
                 ->assertJsonCount($exerciseCount * 3, 'workout.exercises');
         }
     }
@@ -1492,7 +1493,7 @@ class AISuggestionControllerTest extends TestCase
         $user = User::factory()->create();
         $foodId = DB::table('food')->insertGetId([
             'name' => 'Peanut butter',
-            'ingredients' => 'Peanuts, salt.',
+            'ingredients' => 'Peanut, salt.',
             'calories' => 90,
             'created_at' => now(),
             'updated_at' => now(),
@@ -1519,6 +1520,59 @@ class AISuggestionControllerTest extends TestCase
 
         $this->assertDatabaseCount('meals', 0);
         $this->assertDatabaseCount('meal_items', 0);
+    }
+
+    public function test_weekly_nutrition_suggestion_with_wheat_in_couscous_is_not_saved(): void
+    {
+        config([
+            'services.ai_gateway.url' => 'https://gateway.example/api/ai/chat',
+            'services.ai_gateway.key' => 'test-key',
+        ]);
+        $user = User::factory()->create();
+        $foodId = DB::table('food')->insertGetId([
+            'name' => 'Couscous',
+            'ingredients' => 'Durum wheat semolina, water.',
+            'calories' => 100,
+            'protein' => 3,
+            'carbohydrates' => 20,
+            'fat' => 1,
+            'created_at' => now(),
+            'updated_at' => now(),
+        ], 'food_id');
+        DB::table('food_allergies')->insert([
+            'user_id' => $user->user_id,
+            'allergy_name' => 'Wheat',
+            'created_at' => now(),
+            'updated_at' => now(),
+        ]);
+        $date = '2026-11-23';
+        $mealTypes = ['Breakfast', 'Lunch', 'Dinner', 'Snack'];
+        $suggestionLines = ['### '.$date];
+        $generatedMeals = [];
+        foreach ($mealTypes as $mealType) {
+            $suggestionLines[] = '**'.$mealType.':** Couscous';
+            $generatedMeals[] = [
+                'meal_type' => $mealType,
+                'items' => [['food_name' => 'Couscous', 'quantity' => 1]],
+            ];
+        }
+        Http::fake(fn () => Http::response(['message' => json_encode([
+            'days' => [['date' => $date, 'meals' => $generatedMeals]],
+        ])]));
+
+        $this->actingAs($user)
+            ->postJson('/api/ai/suggestions/nutrition/save-week', [
+                'question' => 'Create a weekly meal plan.',
+                'suggestion' => implode("\n", $suggestionLines),
+                'start_date' => $date,
+                'end_date' => $date,
+            ])
+            ->assertUnprocessable()
+            ->assertJsonPath('message', 'The weekly plan may contain one of your saved allergens. Ask AIVO for another plan.');
+
+        $this->assertDatabaseCount('meals', 0);
+        $this->assertDatabaseCount('meal_items', 0);
+        Http::assertSentCount(1);
     }
 
     public function test_nutrition_suggestion_adds_food_to_an_existing_incomplete_meal(): void
