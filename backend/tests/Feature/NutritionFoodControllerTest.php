@@ -29,8 +29,20 @@ class NutritionFoodControllerTest extends TestCase
                 'updated_at' => now(),
             ],
             [
+                'uploaded_by' => $user->user_id.'_AI',
+                'name' => 'My AI meal',
+                'created_at' => now(),
+                'updated_at' => now(),
+            ],
+            [
                 'uploaded_by' => (string) $otherUser->user_id,
                 'name' => 'Private custom meal',
+                'created_at' => now(),
+                'updated_at' => now(),
+            ],
+            [
+                'uploaded_by' => $otherUser->user_id.'_AI',
+                'name' => 'Other AI meal',
                 'created_at' => now(),
                 'updated_at' => now(),
             ],
@@ -39,10 +51,12 @@ class NutritionFoodControllerTest extends TestCase
         $this->actingAs($user)
             ->getJson('/api/nutrition/foods')
             ->assertOk()
-            ->assertJsonCount(2, 'foods')
+            ->assertJsonCount(3, 'foods')
             ->assertJsonFragment(['name' => 'Shared rice'])
             ->assertJsonFragment(['name' => 'My custom meal'])
-            ->assertJsonMissing(['name' => 'Private custom meal']);
+            ->assertJsonFragment(['name' => 'My AI meal'])
+            ->assertJsonMissing(['name' => 'Private custom meal'])
+            ->assertJsonMissing(['name' => 'Other AI meal']);
     }
 
     public function test_authenticated_user_can_create_a_custom_food(): void

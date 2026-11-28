@@ -8,6 +8,7 @@ use Illuminate\Support\Carbon;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Http;
 use Illuminate\Support\Facades\Log;
+use Illuminate\Validation\Rule;
 
 class NutritionController extends Controller
 {
@@ -39,7 +40,8 @@ class NutritionController extends Controller
         $userId = (string) $request->user()->user_id;
         $foods = DB::table('food')
             ->where(function ($query) use ($userId) {
-                $query->whereNull('uploaded_by')->orWhere('uploaded_by', $userId);
+                $query->whereNull('uploaded_by')
+                    ->orWhereIn('uploaded_by', [$userId, $userId.'_AI']);
             })
             ->orderBy('name')
             ->get(['food_id', 'name', 'ingredients', 'calories', 'protein', 'carbohydrates', 'fat', 'serving_size', 'serving_unit']);
@@ -515,7 +517,7 @@ PROMPT;
         $foods = DB::table('food')
             ->where(function ($query) use ($userId) {
                 $query->whereNull('uploaded_by')
-                    ->orWhere('uploaded_by', $userId);
+                    ->orWhereIn('uploaded_by', [$userId, $userId.'_AI']);
             })
             ->orderBy('name')
             ->get(['food_id', 'uploaded_by', 'name', 'ingredients', 'calories', 'protein', 'carbohydrates', 'fat', 'serving_size', 'serving_unit']);
@@ -526,7 +528,15 @@ PROMPT;
     public function storeFood(Request $request)
     {
         $validated = $request->validate([
-            'name' => 'required|string|max:255|unique:food,name',
+            'name' => [
+                'required',
+                'string',
+                'max:255',
+                Rule::unique('food', 'name')->where(fn ($query) => $query->where(
+                    'uploaded_by',
+                    (string) $request->user()->user_id,
+                )),
+            ],
             'ingredients' => 'sometimes|nullable|string|max:5000',
             'calories' => 'required|numeric|min:0',
             'protein' => 'required|numeric|min:0',

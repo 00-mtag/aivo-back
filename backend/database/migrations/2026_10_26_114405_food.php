@@ -14,7 +14,7 @@ return new class extends Migration
         Schema::create('food', function (Blueprint $table) {
             $table->id('food_id');
             $table->string('uploaded_by')->nullable();
-            $table->string('name')->unique();
+            $table->string('name');
             $table->text('ingredients')->nullable();
             $table->decimal('calories', 10, 2)->nullable();
             $table->decimal('protein', 10, 2)->nullable();
@@ -23,6 +23,7 @@ return new class extends Migration
             $table->string('serving_size')->nullable();
             $table->string('serving_unit')->nullable();
             $table->timestamps();
+            $table->unique(['name', 'uploaded_by']);
         });
 
         Schema::create('meals', function (Blueprint $table) {
@@ -46,7 +47,7 @@ return new class extends Migration
             $table->decimal('fat', 10, 2)->nullable();
             $table->string('notes')->nullable();
             $table->timestamps();
-            
+
         });
 
         Schema::create('nutrition_goal', function (Blueprint $table) {

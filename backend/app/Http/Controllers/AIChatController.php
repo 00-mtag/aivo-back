@@ -221,8 +221,7 @@ PROMPT;
         array $exerciseCount,
         $catalog,
         ?string &$failureReason = null,
-    ): ?array
-    {
+    ): ?array {
         if (! is_array($generated) || ! is_string($generated['name'] ?? null) || trim($generated['name']) === ''
             || ! is_array($generated['exercises'] ?? null) || count($generated['exercises']) < 1) {
             $failureReason = 'invalid_plan_shape';
@@ -374,6 +373,40 @@ PROMPT;
             [['role' => 'system', 'content' => $validated['system_prompt']]],
             $validated['messages'] ?? [],
         );
+        if ($category === 'nutrition') {
+            $goal = DB::table('nutrition_goal')
+                ->where('user_id', $userId)
+                ->whereDate('start_date', '<=', now()->toDateString())
+                ->where(function ($query) {
+                    $query->whereNull('end_date')->orWhereDate('end_date', '>=', now()->toDateString());
+                })
+                ->orderByDesc('start_date')
+                ->orderByDesc('goal_id')
+                ->first(['daily_calories', 'daily_protein', 'daily_carbohydrates', 'daily_fat']);
+            if ($goal) {
+                $shares = ['Breakfast' => 0.25, 'Lunch' => 0.35, 'Dinner' => 0.30, 'Snack' => 0.10];
+                $targets = [
+                    'calories' => $goal->daily_calories,
+                    'protein' => $goal->daily_protein,
+                    'carbohydrates' => $goal->daily_carbohydrates,
+                    'fat' => $goal->daily_fat,
+                ];
+                $perMealMaxima = [];
+                foreach ($shares as $mealType => $share) {
+                    foreach ($targets as $nutrient => $target) {
+                        $perMealMaxima[$mealType][$nutrient] = $target === null
+                            ? null
+                            : floor((float) $target * $share * 0.9 * 10) / 10;
+                    }
+                }
+                $messages[0]['content'] .= "\n\n"
+                    .'App-verified nutrition goals (authoritative; do not infer different targets from TDEE, weight-loss goal, or earlier replies). These are daily totals in kcal and grams. For meal plans, make each daily total the arithmetic sum of its meal estimates and compare it with these daily goals; never claim the plan meets a goal unless the totals support that. When answering about food already consumed, compare loggedSoFar with these goals and distinguish consumed food from planned meals. Recalculate instead of defending an earlier estimate. Per-meal maxima are hard ceilings and already include a 10% safety buffer; null means no saved target: '
+                    .json_encode([
+                        'daily_targets' => $targets,
+                        'per_meal_maxima' => $perMealMaxima,
+                    ], JSON_UNESCAPED_UNICODE | JSON_THROW_ON_ERROR);
+            }
+        }
         $lastMessage = end($messages);
         if (($lastMessage['role'] ?? null) !== 'user' || ($lastMessage['content'] ?? null) !== $validated['message']) {
             $messages[] = ['role' => 'user', 'content' => $validated['message']];

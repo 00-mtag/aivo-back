@@ -148,6 +148,58 @@ class AIChatGatewayTest extends TestCase
             ->assertJsonCount(0, 'conversations');
     }
 
+    public function test_nutrition_chat_receives_server_verified_buffered_meal_targets(): void
+    {
+        config([
+            'services.ai_gateway.url' => 'https://gateway.example/api/ai/chat',
+            'services.ai_gateway.key' => 'test-key',
+        ]);
+        Http::fake(fn (Request $request) => Http::response([
+            'message' => str_contains($request['messages'][0]['content'], 'Create a concise')
+                ? 'Nutrition plan'
+                : 'A balanced meal.',
+        ]));
+        $user = User::factory()->create();
+        DB::table('nutrition_goal')->insert([
+            'user_id' => $user->user_id,
+            'daily_calories' => 2000,
+            'daily_protein' => 140,
+            'daily_carbohydrates' => 210,
+            'daily_fat' => 60,
+            'start_date' => now()->toDateString(),
+            'created_at' => now(),
+            'updated_at' => now(),
+        ]);
+
+        $this->actingAs($user)
+            ->postJson('/api/ai/chat', [
+                'system_prompt' => 'You are AIVO.',
+                'message' => 'Make me a weekly meal plan.',
+                'category' => 'nutrition',
+            ])
+            ->assertOk();
+
+        Http::assertSent(function (Request $request) {
+            $content = $request['messages'][0]['content'] ?? '';
+            $marker = 'null means no saved target: ';
+            $markerPosition = strrpos($content, $marker);
+            $targets = $markerPosition === false
+                ? null
+                : json_decode(substr($content, $markerPosition + strlen($marker)), true);
+
+            return $request->url() === 'https://gateway.example/api/ai/chat'
+                && count($request['messages']) === 2
+                && $request['messages'][0]['role'] === 'system'
+                && str_contains($content, 'App-verified nutrition goals (authoritative')
+                && (float) ($targets['daily_targets']['calories'] ?? 0) === 2000.0
+                && (float) ($targets['daily_targets']['protein'] ?? 0) === 140.0
+                && (float) ($targets['daily_targets']['carbohydrates'] ?? 0) === 210.0
+                && (float) ($targets['daily_targets']['fat'] ?? 0) === 60.0
+                && (float) ($targets['per_meal_maxima']['Breakfast']['calories'] ?? 0) === 450.0
+                && (float) ($targets['per_meal_maxima']['Snack']['calories'] ?? 0) === 180.0;
+        });
+    }
+
     public function test_chat_cannot_continue_a_conversation_under_a_different_category(): void
     {
         config([
