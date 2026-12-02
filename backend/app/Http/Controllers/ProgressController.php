@@ -48,6 +48,7 @@ class ProgressController extends Controller
             ->get();
 
         return response()->json([
+            'account_created_at' => $request->user()->created_at,
             'progress_records' => $records,
             'workout_records' => $workoutRecords,
             'calorie_burned_records' => $calorieBurnedRecords,
@@ -279,7 +280,7 @@ class ProgressController extends Controller
 
         return [
             'record_date' => "$required|date",
-            'weight' => 'sometimes|nullable|numeric|min:0',
+            'weight' => ['sometimes', 'nullable', 'numeric', 'min:20', 'max:350', 'regex:/^\d+(?:\.\d{1,2})?$/'],
             'body_fat' => 'sometimes|nullable|numeric|min:0',
             'muscle_mass' => 'sometimes|nullable|numeric|min:0',
             'waist_circumference' => 'sometimes|nullable|numeric|min:0',

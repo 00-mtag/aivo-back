@@ -11,6 +11,43 @@ class ProgressWorkoutRecordTest extends TestCase
 {
     use RefreshDatabase;
 
+    public function test_progress_weight_updates_create_records_and_preserve_the_first_weight(): void
+    {
+        $user = User::factory()->create();
+
+        $this->actingAs($user)
+            ->postJson('/api/progress', [
+                'record_date' => '2026-12-03',
+                'weight' => 84.25,
+            ])
+            ->assertCreated();
+
+        $this->actingAs($user)
+            ->postJson('/api/progress', [
+                'record_date' => '2026-12-03',
+                'weight' => 83.75,
+            ])
+            ->assertCreated();
+
+        $this->assertDatabaseCount('progress_records', 2);
+        $this->assertDatabaseHas('progress_records', [
+            'user_id' => $user->user_id,
+            'record_date' => '2026-12-03',
+            'weight' => 84.25,
+        ]);
+        $this->assertDatabaseHas('progress_records', [
+            'user_id' => $user->user_id,
+            'record_date' => '2026-12-03',
+            'weight' => 83.75,
+        ]);
+
+        $this->actingAs($user)
+            ->getJson('/api/progress')
+            ->assertOk()
+            ->assertJsonPath('progress_records.0.weight', 83.75)
+            ->assertJsonPath('progress_records.1.weight', 84.25);
+    }
+
     public function test_progress_index_returns_only_the_authenticated_users_persisted_records(): void
     {
         $user = User::factory()->create();
@@ -65,6 +102,7 @@ class ProgressWorkoutRecordTest extends TestCase
             ->assertJsonCount(1, 'progress_records')
             ->assertJsonCount(1, 'workout_records')
             ->assertJsonCount(1, 'calorie_burned_records')
+            ->assertJsonPath('account_created_at', $user->created_at->toISOString())
             ->assertJsonPath('progress_records.0.weight', 72.5)
             ->assertJsonPath('workout_records.0.exercises_done', '3')
             ->assertJsonPath('calorie_burned_records.0.exercise_name', 'Squat')

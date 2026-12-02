@@ -105,6 +105,11 @@ class OnboardingProfileTest extends TestCase
             'tdee' => '2759',
             'birth_date' => '1996-11-11',
         ]);
+        $this->assertDatabaseHas('progress_records', [
+            'user_id' => $user->user_id,
+            'record_date' => '2026-11-11',
+            'weight' => 80,
+        ]);
         $this->assertFalse(array_key_exists('age', (array) DB::table('user_profiles')->where('user_id', $user->user_id)->first()));
     }
 

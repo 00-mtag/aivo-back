@@ -88,7 +88,10 @@ class ProfileController extends Controller
             $attributes['profile_picture_mime'] = $picture->getMimeType();
         }
 
-        DB::transaction(function () use ($profile, $userId, $attributes, $allergies, $healthConditions) {
+        $initialWeight = $profile->weight ?? $validated['weight'] ?? null;
+        $weightForProgress = $this->metricValue($initialWeight, 'lb', 0.45359237);
+
+        DB::transaction(function () use ($profile, $userId, $attributes, $allergies, $healthConditions, $weightForProgress, $request) {
             if ($profile) {
                 if ($attributes !== []) {
                     DB::table('user_profiles')
@@ -122,6 +125,24 @@ class ProfileController extends Controller
                         fn ($name) => ['user_id' => $userId, 'condition_name' => $name, 'created_at' => now(), 'updated_at' => now()],
                         $healthConditions
                     ));
+                }
+            }
+
+            if ($weightForProgress !== null && $weightForProgress >= 20 && $weightForProgress <= 350) {
+                $accountDate = $request->user()->created_at->toDateString();
+                $hasStartingWeight = DB::table('progress_records')
+                    ->where('user_id', $userId)
+                    ->where('record_date', $accountDate)
+                    ->whereNotNull('weight')
+                    ->exists();
+                if (! $hasStartingWeight) {
+                    DB::table('progress_records')->insert([
+                        'user_id' => $userId,
+                        'record_date' => $accountDate,
+                        'weight' => round($weightForProgress, 2),
+                        'created_at' => now(),
+                        'updated_at' => now(),
+                    ]);
                 }
             }
         });
