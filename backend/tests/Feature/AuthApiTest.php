@@ -3,10 +3,11 @@
 namespace Tests\Feature;
 
 use App\Models\User;
-use App\Notifications\PasswordResetCodeNotification;
+use App\Notifications\PasswordResetLinkNotification;
 use App\Services\GoogleIdentityVerifier;
 use Illuminate\Auth\Notifications\VerifyEmail;
 use Illuminate\Foundation\Testing\RefreshDatabase;
+use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Hash;
 use Illuminate\Support\Facades\Notification;
 use Mockery;
@@ -87,40 +88,56 @@ class AuthApiTest extends TestCase
             ->assertJsonPath('message', 'Invalid credentials');
     }
 
-    public function test_forgot_password_sends_a_code_and_reset_code_is_single_use(): void
+    public function test_forgot_password_sends_a_link_and_reset_token_is_single_use(): void
     {
         Notification::fake();
+        config(['services.frontend_url' => 'https://aivofit.pro']);
         $user = User::factory()->create(['email' => 'jane@example.com']);
+        $user->createToken('existing-session');
 
         $this->postJson('/api/forgot-password', ['email' => $user->email])
             ->assertOk()
-            ->assertJsonPath('message', 'If an account exists for that email, a verification code is on its way.');
+            ->assertJsonPath('message', 'If an account exists for that email, a password reset link is on its way.');
 
-        Notification::assertSentTo($user, PasswordResetCodeNotification::class);
-        $notification = Notification::sent($user, PasswordResetCodeNotification::class)->first();
+        Notification::assertSentTo($user, PasswordResetLinkNotification::class);
+        $notification = Notification::sent($user, PasswordResetLinkNotification::class)->first();
         $mail = $notification->toMail($user);
-        $this->assertMatchesRegularExpression('/^\d{6}$/', $notification->code);
-        $this->assertStringContainsString($notification->code, implode(' ', $mail->introLines));
-        $this->assertStringContainsString('10 minutes', implode(' ', $mail->introLines));
-        $this->assertNull($mail->actionUrl);
-        $this->assertDatabaseHas('password_reset_tokens', ['email' => $user->email]);
+        $this->assertMatchesRegularExpression('/^[A-Za-z0-9]{64}$/', $notification->token);
+        $this->assertStringStartsWith('https://aivofit.pro/reset-password?', $mail->actionUrl);
+        parse_str((string) parse_url($mail->actionUrl, PHP_URL_QUERY), $query);
+        $this->assertSame($notification->token, $query['token']);
+        $this->assertSame($user->email, $query['email']);
+        $this->assertStringContainsString('10 minutes', implode(' ', array_merge($mail->introLines, $mail->outroLines)));
+        $resetHash = DB::table('password_reset_tokens')->where('email', $user->email)->value('token');
+        $this->assertNotSame($notification->token, $resetHash);
+        $this->assertTrue(Hash::check($notification->token, $resetHash));
 
         $this->travel(9)->minutes();
         $payload = [
             'email' => $user->email,
-            'code' => $notification->code,
+            'token' => $notification->token,
             'password' => 'new-secure-password',
             'password_confirmation' => 'new-secure-password',
         ];
 
-        $this->postJson('/api/reset-password', $payload)
+        $resetResponse = $this->postJson('/api/reset-password', $payload)
             ->assertOk()
-            ->assertJsonPath('message', 'Your password has been reset.');
+            ->assertJsonPath('message', 'Your password has been reset.')
+            ->assertJsonPath('user.email', $user->email)
+            ->assertJsonPath('token_type', 'Bearer')
+            ->assertJsonStructure(['access_token']);
 
         $this->assertTrue(Hash::check('new-secure-password', $user->fresh()->password));
         $this->assertDatabaseMissing('password_reset_tokens', ['email' => $user->email]);
+        $this->assertDatabaseCount('personal_access_tokens', 1);
+        $this->withToken($resetResponse->json('access_token'))
+            ->getJson('/api/user')
+            ->assertOk()
+            ->assertJsonPath('email', $user->email);
 
-        $this->postJson('/api/reset-password', $payload)->assertUnprocessable();
+        $this->postJson('/api/reset-password', $payload)
+            ->assertUnprocessable()
+            ->assertJsonValidationErrors(['token']);
     }
 
     public function test_forgot_password_does_not_disclose_unknown_email_addresses(): void
@@ -129,7 +146,7 @@ class AuthApiTest extends TestCase
 
         $this->postJson('/api/forgot-password', ['email' => 'unknown@example.com'])
             ->assertOk()
-            ->assertJsonPath('message', 'If an account exists for that email, a verification code is on its way.');
+            ->assertJsonPath('message', 'If an account exists for that email, a password reset link is on its way.');
 
         Notification::assertNothingSent();
         $this->assertDatabaseCount('password_reset_tokens', 0);
@@ -152,29 +169,29 @@ class AuthApiTest extends TestCase
     {
         $this->postJson('/api/reset-password', [
             'email' => 'jane@example.com',
-            'code' => '123456',
+            'token' => str_repeat('a', 64),
             'password' => 'new-secure-password',
             'password_confirmation' => 'different-password',
         ])->assertUnprocessable()
             ->assertJsonValidationErrors(['password']);
     }
 
-    public function test_reset_password_rejects_an_expired_code(): void
+    public function test_reset_password_rejects_an_expired_link(): void
     {
         Notification::fake();
         $user = User::factory()->create(['email' => 'jane@example.com']);
 
         $this->postJson('/api/forgot-password', ['email' => $user->email]);
-        $notification = Notification::sent($user, PasswordResetCodeNotification::class)->first();
+        $notification = Notification::sent($user, PasswordResetLinkNotification::class)->first();
         $this->travel(11)->minutes();
 
         $this->postJson('/api/reset-password', [
             'email' => $user->email,
-            'code' => $notification->code,
+            'token' => $notification->token,
             'password' => 'new-secure-password',
             'password_confirmation' => 'new-secure-password',
         ])->assertUnprocessable()
-            ->assertJsonValidationErrors(['code']);
+            ->assertJsonValidationErrors(['token']);
     }
 
     public function test_google_sign_in_creates_a_user_with_google_name_as_username(): void

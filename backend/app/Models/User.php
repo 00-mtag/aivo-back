@@ -2,7 +2,7 @@
 
 namespace App\Models;
 
-use App\Notifications\PasswordResetCodeNotification;
+use App\Notifications\PasswordResetLinkNotification;
 use Database\Factories\UserFactory;
 use Illuminate\Auth\MustVerifyEmail as MustVerifyEmailTrait;
 use Illuminate\Contracts\Auth\MustVerifyEmail as MustVerifyEmailContract;
@@ -55,8 +55,8 @@ class User extends Authenticatable implements MustVerifyEmailContract
         ];
     }
 
-    public function sendPasswordResetNotification($code): void
+    public function sendPasswordResetNotification($token): void
     {
-        $this->notify(new PasswordResetCodeNotification($code));
+        $this->notify(new PasswordResetLinkNotification($token));
     }
 }

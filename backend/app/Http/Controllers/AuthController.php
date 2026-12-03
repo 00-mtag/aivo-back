@@ -99,26 +99,26 @@ class AuthController extends Controller
                 || ! $resetRecord->created_at
                 || Carbon::parse($resetRecord->created_at)->addSeconds(config('auth.passwords.users.throttle'))->isPast()
             ) {
-                $code = str_pad((string) random_int(0, 999999), 6, '0', STR_PAD_LEFT);
+                $token = Str::random(64);
 
                 DB::table('password_reset_tokens')->updateOrInsert(
                     ['email' => $user->email],
-                    ['token' => Hash::make($code), 'created_at' => now()]
+                    ['token' => Hash::make($token), 'created_at' => now()]
                 );
 
-                $user->sendPasswordResetNotification($code);
+                $user->sendPasswordResetNotification($token);
             }
         }
 
         return response()->json([
-            'message' => 'If an account exists for that email, a verification code is on its way.',
+            'message' => 'If an account exists for that email, a password reset link is on its way.',
         ]);
     }
 
     public function resetPassword(Request $request)
     {
         $validatedData = $request->validate([
-            'code' => ['required', 'string', 'regex:/^\d{6}$/'],
+            'token' => ['required', 'string', 'size:64'],
             'email' => 'required|string|email',
             'password' => 'required|string|min:8|confirmed',
         ]);
@@ -126,11 +126,11 @@ class AuthController extends Controller
         $rateLimitKey = 'password-reset:'.Str::lower($validatedData['email']).'|'.$request->ip();
         if (RateLimiter::tooManyAttempts($rateLimitKey, 5)) {
             return response()->json([
-                'message' => 'Too many verification attempts. Request a new code and try again later.',
+                'message' => 'Too many reset attempts. Request a new link and try again later.',
             ], 429);
         }
 
-        $reset = DB::transaction(function () use ($validatedData, $rateLimitKey): bool {
+        $reset = DB::transaction(function () use ($validatedData, $rateLimitKey): ?array {
             $resetRecord = DB::table('password_reset_tokens')
                 ->where('email', $validatedData['email'])
                 ->lockForUpdate()
@@ -140,18 +140,18 @@ class AuthController extends Controller
                 ! $resetRecord
                 || ! $resetRecord->created_at
                 || Carbon::parse($resetRecord->created_at)->addMinutes(config('auth.passwords.users.expire'))->isPast()
-                || ! Hash::check($validatedData['code'], $resetRecord->token)
+                || ! Hash::check($validatedData['token'], $resetRecord->token)
             ) {
                 RateLimiter::hit($rateLimitKey, config('auth.passwords.users.expire') * 60);
 
-                return false;
+                return null;
             }
 
             $user = User::where('email', $validatedData['email'])->first();
             if (! $user) {
                 RateLimiter::hit($rateLimitKey, config('auth.passwords.users.expire') * 60);
 
-                return false;
+                return null;
             }
 
             $user->forceFill([
@@ -161,19 +161,26 @@ class AuthController extends Controller
 
             DB::table('password_reset_tokens')->where('email', $user->email)->delete();
             RateLimiter::clear($rateLimitKey);
+            $user->tokens()->delete();
+            $accessToken = $user->createToken('auth_token')->plainTextToken;
             event(new PasswordReset($user));
 
-            return true;
+            return ['user' => $user, 'access_token' => $accessToken];
         });
 
-        if (! $reset) {
+        if ($reset === null) {
             return response()->json([
-                'message' => 'This verification code is invalid or expired.',
-                'errors' => ['code' => ['This verification code is invalid or expired.']],
+                'message' => 'This password reset link is invalid or expired.',
+                'errors' => ['token' => ['This password reset link is invalid or expired.']],
             ], 422);
         }
 
-        return response()->json(['message' => 'Your password has been reset.']);
+        return response()->json([
+            'message' => 'Your password has been reset.',
+            'user' => $reset['user'],
+            'access_token' => $reset['access_token'],
+            'token_type' => 'Bearer',
+        ]);
     }
 
     public function google(Request $request, GoogleIdentityVerifier $googleIdentityVerifier)
