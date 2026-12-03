@@ -4,6 +4,7 @@ namespace Tests\Feature;
 
 use App\Models\User;
 use Database\Seeders\DatabaseSeeder;
+use Database\Seeders\ExerciseImageSeeder;
 use Database\Seeders\ExerciseSeeder;
 use Illuminate\Foundation\Testing\RefreshDatabase;
 use Illuminate\Support\Facades\DB;
@@ -34,6 +35,7 @@ class ExerciseSeederTest extends TestCase
         $this->assertGreaterThanOrEqual(60, $seededCount);
         $this->assertDatabaseHas('exercises', [
             'name' => 'Push-Up',
+            'description' => 'Keep your body in a straight line, lower your chest toward the floor, then press back up.',
             'equipment' => 'Bodyweight (home or gym)',
             'best_for' => 'Build muscle, Lose weight, Improve endurance, Maintain performance',
         ]);
@@ -72,11 +74,45 @@ class ExerciseSeederTest extends TestCase
         );
     }
 
+    public function test_exercise_images_are_seeded_with_license_metadata_and_exposed_in_the_catalog(): void
+    {
+        $this->seed(ExerciseSeeder::class);
+        $this->seed(ExerciseImageSeeder::class);
+        $this->seed(ExerciseImageSeeder::class);
+
+        $this->assertSame(60, DB::table('exercise_images')->count());
+        $this->assertDatabaseHas('exercise_images', [
+            'image_path' => 'exercises/bodyweight-squat.jpg',
+            'license_name' => 'Unlicense',
+            'license_url' => 'https://unlicense.org/',
+        ]);
+        $this->assertDatabaseHas('exercise_images', [
+            'image_path' => 'exercises/hammer-curl.png',
+            'license_name' => 'CC BY-SA 3.0',
+            'attribution' => 'Everkinetic (wger.de)',
+        ]);
+        $this->assertDatabaseHas('exercise_images', [
+            'image_path' => 'exercises/repdb-push-up-start.webp',
+            'license_name' => 'RepDB Free Tier License (v1.0)',
+            'license_url' => 'https://github.com/RepDB/exercise-dataset/blob/main/LICENSE-DATA.md',
+            'attribution' => 'Exercise data by RepDB (repdb.co)',
+        ]);
+
+        $this->actingAs(User::factory()->create())
+            ->getJson('/api/exercises')
+            ->assertOk()
+            ->assertJsonFragment([
+                'name' => 'Bodyweight Squat',
+                'image_path' => 'exercises/bodyweight-squat.jpg',
+            ]);
+    }
+
     public function test_workout_responses_include_seeded_exercise_goals(): void
     {
         $this->seed(ExerciseSeeder::class);
+        $this->seed(ExerciseImageSeeder::class);
         $exerciseId = DB::table('exercises')
-            ->where('name', 'Push-Up')
+            ->where('name', 'Bodyweight Squat')
             ->value('exercise_id');
         $user = User::factory()->create();
 
@@ -101,7 +137,8 @@ class ExerciseSeederTest extends TestCase
             ->assertJsonPath(
                 'workout.exercises.0.best_for',
                 'Build muscle, Lose weight, Improve endurance, Maintain performance'
-            );
+            )
+            ->assertJsonPath('workout.exercises.0.image_path', 'exercises/bodyweight-squat.jpg');
 
         $this->assertDatabaseHas('workouts', [
             'plan_name' => 'Home workout',

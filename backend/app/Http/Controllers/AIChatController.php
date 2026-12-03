@@ -563,7 +563,8 @@ PROMPT;
         $revisionMessages = $messages;
         $revisionMessages[0]['content'] .= "\nThe previous draft prescribed these movements despite the saved health conditions: "
             .implode(', ', $conflictingMovements)
-            .". Do not prescribe those movements or similar aggravating variations. Provide a complete, conservative workout plan now; do not ask questions or refuse. Prefer supported seated upper-body exercises and gentle mobility, such as a seated chest press, chest-supported row, seated curls, triceps pushdowns, or band pull-aparts, only when suitable for the listed conditions. Avoid impact, loaded knee bending, loaded back bending or twisting, and high-intensity intervals. Do not prescribe cardio unless it is low-impact and likely comfortable. Include gradual warm-ups, moderate effort, rests, and a brief instruction to stop if pain or breathing symptoms worsen. Do not mention the excluded movements, and do not claim medical clearance.";
+            .implode(', ', $conflictingMovements)
+            .". Do not prescribe those movements or similar aggravating variations. Provide a complete, conservative workout plan now; do not ask questions or refuse. Prefer supported seated upper-body exercises and gentle mobility, such as a seated chest press, chest-supported row, seated curls, triceps pushdowns, or band pull-aparts, only when suitable for the listed conditions. Avoid impact, loaded knee bending, loaded back bending or twisting, and high-intensity intervals. Do not prescribe cardio unless it is low-impact and likely comfortable. For each numbered exercise, include brief performance steps as '; Instructions: ...' on the same line, followed by its sets and reps. Include gradual warm-ups, moderate effort, rests, and a brief instruction to stop if pain or breathing symptoms worsen. Do not mention the excluded movements, and do not claim medical clearance.";
         $revisionMessages[] = ['role' => 'user', 'content' => 'Use these safety constraints and provide the complete workout plan now.'];
 
         try {
@@ -624,7 +625,7 @@ PROMPT;
         foreach ($requestedDays as $index => $day) {
             $plan .= "### {$day}\n";
             foreach ($sessions[$index % count($sessions)] as $exerciseIndex => $exercise) {
-                $plan .= ($exerciseIndex + 1).". {$exercise} - 2 sets of 8-10 reps\n";
+                $plan .= ($exerciseIndex + 1).". {$exercise}: 2 sets of 8-10 reps; Instructions: Use a light, comfortable range and move with control.\n";
             }
             $plan .= "\n";
         }

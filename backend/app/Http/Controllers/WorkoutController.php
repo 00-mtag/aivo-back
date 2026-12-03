@@ -190,6 +190,7 @@ class WorkoutController extends Controller
         $workout->name = $workout->plan_name;
         $workout->exercises = DB::table('workout_exercises')
             ->join('exercises', 'workout_exercises.exercise_id', '=', 'exercises.exercise_id')
+            ->leftJoin('exercise_images', 'exercises.exercise_id', '=', 'exercise_images.exercise_id')
             ->where('workout_exercises.workout_id', $workout->workout_id)
             ->select(
                 'workout_exercises.*',
@@ -200,6 +201,7 @@ class WorkoutController extends Controller
                 'exercises.equipment',
                 'exercises.difficulty',
                 'exercises.instructions',
+                'exercise_images.image_path',
                 'exercises.best_for'
             )
             ->orderBy('workout_exercises.sort_order')

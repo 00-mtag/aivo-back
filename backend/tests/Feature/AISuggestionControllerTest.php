@@ -182,6 +182,37 @@ class AISuggestionControllerTest extends TestCase
         $this->assertDatabaseCount('exercises', 0);
     }
 
+    public function test_workout_suggestion_saves_how_to_instructions_for_new_exercises(): void
+    {
+        Http::preventStrayRequests();
+        $user = User::factory()->create();
+        $instruction = 'Stand tall, step backward, lower with control, then push through the front foot to return.';
+        $suggestion = implode("\n", [
+            '**Monday: Workout**',
+            '1. Custom Reverse Lunge: 3 sets of 10 reps; Instructions: '.$instruction.'; Purpose: Strengthen the legs.',
+            '**Tuesday: Rest**',
+            '**Wednesday: Workout**',
+            '1. Custom Push: 3 sets of 10 reps; Instructions: Place hands on a stable surface, lower your chest, then press away.',
+            '**Thursday: Rest**',
+            '**Friday: Workout**',
+            '1. Custom Row: 3 sets of 10 reps; Instructions: Pull the handle toward your torso, then return slowly.',
+        ]);
+
+        $response = $this->actingAs($user)
+            ->postJson('/api/ai/suggestions/workout/save', [
+                'question' => 'Create a 3-day workout plan.',
+                'suggestion' => $suggestion,
+            ])
+            ->assertCreated()
+            ->assertJsonPath('workout.exercises.0.instructions', $instruction);
+
+        $exerciseId = $response->json('workout.exercises.0.exercise_id');
+        $this->assertDatabaseHas('exercises', [
+            'exercise_id' => $exerciseId,
+            'instructions' => $instruction,
+        ]);
+    }
+
     public function test_workout_suggestion_can_save_between_one_and_eight_exercises_per_day(): void
     {
         Http::preventStrayRequests();

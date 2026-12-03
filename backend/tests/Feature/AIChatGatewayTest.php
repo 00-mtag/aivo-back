@@ -175,6 +175,7 @@ class AIChatGatewayTest extends TestCase
         $this->assertStringContainsString("### Saturday\n1. Dumbbell Chest Press", $answer);
         $this->assertStringContainsString('Face Pulls', $answer);
         $this->assertStringContainsString('Dumbbell Shoulder Flys', $answer);
+        $this->assertStringContainsString('Instructions: Use a light, comfortable range and move with control.', $answer);
         $this->assertStringContainsString('stop if pain or breathing symptoms worsen', $answer);
         $this->assertStringNotContainsString('Leg Press', $answer);
 

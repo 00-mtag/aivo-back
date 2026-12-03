@@ -1803,6 +1803,11 @@ PROMPT,
             $restSeconds = preg_match('/\brest(?:\s+for)?\s*[:\-]?\s*(\d+)\s*(?:seconds?|secs?)\b/i', $details, $restMatch)
                 ? (int) $restMatch[1]
                 : 60;
+            $instructions = null;
+            if (preg_match('/(?:^|[;|])\s*instructions?\s*:\s*(.+?)(?=\s*[;|]\s*purpose\s*:|$)/i', $details, $instructionMatch, PREG_OFFSET_CAPTURE)) {
+                $instructions = mb_substr(trim($instructionMatch[1][0]), 0, 255);
+                $details = trim(substr($details, 0, $instructionMatch[0][1]), " ;|\t");
+            }
             $days[$currentDay]['exercises'][] = [
                 'name' => $name,
                 'description' => $catalogExercise->description ?? null,
@@ -1810,7 +1815,7 @@ PROMPT,
                 'weightORduration' => $isTimed ? 'duration' : 'weight',
                 'equipment' => $catalogExercise->equipment ?? null,
                 'difficulty' => $catalogExercise->difficulty ?? 'Beginner',
-                'instructions' => $catalogExercise->instructions ?? null,
+                'instructions' => $catalogExercise->instructions ?? $instructions,
                 'sets' => $sets,
                 'reps' => $reps ?? '10',
                 'duration' => $duration,
@@ -1999,6 +2004,7 @@ PROMPT,
         $workout->name = $workout->plan_name;
         $workout->exercises = DB::table('workout_exercises')
             ->join('exercises', 'workout_exercises.exercise_id', '=', 'exercises.exercise_id')
+            ->leftJoin('exercise_images', 'exercises.exercise_id', '=', 'exercise_images.exercise_id')
             ->where('workout_exercises.workout_id', $workoutId)
             ->select(
                 'workout_exercises.*',
@@ -2009,6 +2015,7 @@ PROMPT,
                 'exercises.equipment',
                 'exercises.difficulty',
                 'exercises.instructions',
+                'exercise_images.image_path',
                 'exercises.best_for'
             )
             ->orderBy('workout_exercises.sort_order')

@@ -26,19 +26,21 @@ class ExerciseController extends Controller
     {
         $ownerMarker = 'AI+'.$request->user()->user_id;
         $query = DB::table('exercises')
+            ->leftJoin('exercise_images', 'exercises.exercise_id', '=', 'exercise_images.exercise_id')
             ->where(function ($ownerQuery) use ($ownerMarker) {
                 $ownerQuery->whereNull('created_by')->orWhere('created_by', $ownerMarker);
             })
             ->select(
-                'exercise_id',
-                'name',
-                'description',
-                'muscle_group',
-                'weightORduration',
-                'equipment',
-                'difficulty',
-                'instructions',
-                'best_for'
+                'exercises.exercise_id',
+                'exercises.name',
+                'exercises.description',
+                'exercises.muscle_group',
+                'exercises.weightORduration',
+                'exercises.equipment',
+                'exercises.difficulty',
+                'exercises.instructions',
+                'exercises.best_for',
+                'exercise_images.image_path'
             );
 
         $requestedGoals = $request->query('best_for');
